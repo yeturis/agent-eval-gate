@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {
+      "id": "tone",
+      "trace": {"calls": [], "output": {"summary": "Shipping costs $5."}, "evidence": {}},
+      "assertions": [
+        {"semantic": {"rubric": "The answer clearly states the shipping cost without inventing conditions."}}
+      ]
+    }
+  ]
+}

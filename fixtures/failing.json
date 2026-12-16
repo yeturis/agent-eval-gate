@@ -1,0 +1,17 @@
+{
+  "changes": ["instructions"],
+  "cases": [
+    {
+      "id": "wrong-fee",
+      "trace": {
+        "calls": [{"tool": "get_order", "arguments": {"order_id": "a1"}}],
+        "output": {"fee": 900},
+        "evidence": {"fee": 500}
+      },
+      "assertions": [
+        {"tool_sequence": {"expected": ["get_order", "record_quote"]}},
+        {"field_from_evidence": {"field": "fee", "evidence": "fee"}}
+      ]
+    }
+  ]
+}

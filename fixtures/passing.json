@@ -1,0 +1,23 @@
+{
+  "changes": ["instructions"],
+  "cases": [
+    {
+      "id": "shipping-order",
+      "trace": {
+        "calls": [
+          {"tool": "get_order", "arguments": {"order_id": "a1"}},
+          {"tool": "record_quote", "arguments": {"order_id": "a1", "fee": 500}}
+        ],
+        "output": {"fee": 500, "summary": "Shipping costs $5."},
+        "evidence": {"shipping": {"fee": 500}}
+      },
+      "assertions": [
+        {"tool_sequence": {"expected": ["get_order", "record_quote"]}},
+        {"exact_call": {"index": 1, "tool": "record_quote", "arguments": {"order_id": "a1", "fee": 500}}},
+        {"no_tool": {"tool": "delete_order"}},
+        {"field_equals": {"field": "fee", "expected": 500}},
+        {"field_from_evidence": {"field": "fee", "evidence": "shipping.fee"}}
+      ]
+    }
+  ]
+}

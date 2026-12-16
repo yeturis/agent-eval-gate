@@ -1,0 +1,27 @@
+name: Agent eval gate
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Test
+        run: cargo test --locked
+      - name: Deterministic gate
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            cargo run --locked -- fixtures/passing.json --changes-from-git "$BASE"
+          else
+            cargo run --locked -- fixtures/passing.json
+          fi
