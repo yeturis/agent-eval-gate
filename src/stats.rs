@@ -285,20 +285,31 @@ pub fn compare(input: &CompareInput) -> Result<CompareReport, String> {
     if input.bootstrap_replicates < 2 {
         return Err("bootstrap replicates must be at least two".into());
     }
+    if input
+        .observations
+        .iter()
+        .filter_map(|observation| observation.weight)
+        .any(|weight| !weight.is_finite() || weight < 0.0)
+    {
+        return Err("comparison weights must be finite and nonnegative".into());
+    }
     let eligible: Vec<_> = input
         .observations
         .iter()
         .filter(|observation| {
-            observation.baseline.as_bool().is_some()
-                && observation.current.as_bool().is_some()
-                && observation
-                    .weight
-                    .is_none_or(|weight| weight.is_finite() && weight >= 0.0)
+            observation.baseline.as_bool().is_some() && observation.current.as_bool().is_some()
         })
         .cloned()
         .collect();
     if eligible.is_empty() {
         return Err("comparison requires at least one paired binary observation".into());
+    }
+    let total_weight = eligible
+        .iter()
+        .map(|observation| observation.weight.unwrap_or(1.0))
+        .sum::<f64>();
+    if !total_weight.is_finite() || total_weight <= 0.0 {
+        return Err("comparison requires finite positive total weight".into());
     }
     let (baseline_rate, current_rate, delta, both_pass, both_fail, baseline_only, current_only) =
         compare_pair_lists(&eligible);
@@ -454,14 +465,18 @@ fn default_k() -> usize {
     1
 }
 
-fn combinations(n: usize, k: usize) -> f64 {
+fn log_combinations(n: usize, k: usize) -> f64 {
     if k > n {
-        return 0.0;
+        return f64::NEG_INFINITY;
     }
     let k = k.min(n - k);
-    (0..k).fold(1.0, |result, index| {
-        result * ((n - index) as f64) / ((index + 1) as f64)
-    })
+    (0..k)
+        .map(|index| ((n - index) as f64 / (index + 1) as f64).ln())
+        .sum()
+}
+
+fn combination_ratio(successes: usize, attempts: usize, k: usize) -> f64 {
+    (log_combinations(successes, k) - log_combinations(attempts, k)).exp()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -514,6 +529,18 @@ pub fn consistency(input: &ConsistencyInput) -> Result<ConsistencyReport, String
     }
     let mut tasks = Vec::new();
     for (task_id, attempts) in grouped {
+        let task_weight = attempts
+            .first()
+            .map(|attempt| attempt.weight.unwrap_or(1.0))
+            .unwrap_or(1.0);
+        if attempts
+            .iter()
+            .any(|attempt| attempt.weight.unwrap_or(1.0) != task_weight)
+        {
+            return Err(format!(
+                "production weight must be consistent for task {task_id}"
+            ));
+        }
         let valid: Vec<_> = attempts
             .iter()
             .copied()
@@ -524,25 +551,20 @@ pub fn consistency(input: &ConsistencyInput) -> Result<ConsistencyReport, String
             .filter(|attempt| attempt.result == BinaryOutcome::Pass)
             .count();
         let eligible = valid.len() >= input.k;
-        let denominator = combinations(valid.len(), input.k);
         let pass_power_k = eligible.then(|| {
             if passes < input.k {
                 0.0
             } else {
-                combinations(passes, input.k) / denominator
+                combination_ratio(passes, valid.len(), input.k)
             }
         });
         let pass_at_k = eligible.then(|| {
             if valid.len() - passes < input.k {
                 1.0
             } else {
-                1.0 - combinations(valid.len() - passes, input.k) / denominator
+                1.0 - combination_ratio(valid.len() - passes, valid.len(), input.k)
             }
         });
-        let task_weight = valid
-            .iter()
-            .find_map(|attempt| attempt.weight)
-            .unwrap_or(1.0);
         tasks.push(TaskConsistency {
             task_id: task_id.into(),
             attempts: attempts.len(),
@@ -557,6 +579,9 @@ pub fn consistency(input: &ConsistencyInput) -> Result<ConsistencyReport, String
     }
     let eligible: Vec<_> = tasks.iter().filter(|task| task.eligible).collect();
     let weight: f64 = eligible.iter().map(|task| task.production_weight).sum();
+    if !weight.is_finite() {
+        return Err("total eligible task production weight must be finite".into());
+    }
     let aggregate = |selector: fn(&TaskConsistency) -> Option<f64>| {
         if eligible.is_empty() || weight <= 0.0 {
             None
@@ -656,8 +681,8 @@ pub fn case_mix(input: &MixInput) -> Result<MixReport, String> {
         }
     }
     let weight_total: f64 = configured.values().sum();
-    if !configured.is_empty() && weight_total <= 0.0 {
-        return Err("production weights must have a positive total".into());
+    if !configured.is_empty() && (!weight_total.is_finite() || weight_total <= 0.0) {
+        return Err("production weights must have a finite positive total".into());
     }
     let eligible: Vec<_> = input
         .observations
@@ -665,6 +690,9 @@ pub fn case_mix(input: &MixInput) -> Result<MixReport, String> {
         .filter(|item| item.result.is_none_or(|result| result.as_bool().is_some()))
         .collect();
     let observed_weight: f64 = eligible.iter().map(|item| item.weight.unwrap_or(1.0)).sum();
+    if !observed_weight.is_finite() {
+        return Err("total case weight must be finite".into());
+    }
     let mut buckets = Vec::new();
     for kind in [
         CaseMixKind::Positive,
@@ -817,6 +845,12 @@ pub fn calibrate_detailed(
 ) -> Result<DetailedCalibrationReport, String> {
     if cases.is_empty() {
         return Err("calibration requires at least one case".into());
+    }
+    if model.trim().is_empty() {
+        return Err("calibration model must be nonempty".into());
+    }
+    if rubric_version.trim().is_empty() {
+        return Err("calibration rubric version must be nonempty".into());
     }
     let mut expected = Vec::new();
     let mut actual = Vec::new();

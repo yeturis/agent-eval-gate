@@ -104,6 +104,25 @@ fn weighted_comparison_does_not_claim_unweighted_exact_significance() {
 }
 
 #[test]
+fn comparison_rejects_invalid_and_zero_total_weights() {
+    let mut invalid = paired(false, true, None);
+    invalid.weight = Some(f64::NAN);
+    assert!(
+        compare(&CompareInput::from_observations(vec![invalid]))
+            .unwrap_err()
+            .contains("finite")
+    );
+
+    let mut zero = paired(false, true, None);
+    zero.weight = Some(0.0);
+    assert!(
+        compare(&CompareInput::from_observations(vec![zero]))
+            .unwrap_err()
+            .contains("positive")
+    );
+}
+
+#[test]
 fn consistency_reports_unbiased_pass_power_k_and_pass_at_k_denominators() {
     let attempts = [
         ("a", BinaryOutcome::Pass),
@@ -130,6 +149,36 @@ fn consistency_reports_unbiased_pass_power_k_and_pass_at_k_denominators() {
     assert!((report.tasks[0].pass_power_k.unwrap() - 1.0 / 3.0).abs() < 1e-12);
     assert_eq!(report.tasks[0].pass_at_k, Some(1.0));
     assert_eq!(report.tasks[2].pass_at_k, Some(0.0));
+}
+
+#[test]
+fn consistency_rejects_incoherent_task_weights_and_handles_large_attempts() {
+    let mut attempts = (0..1_200)
+        .map(|index| Attempt {
+            task_id: "large".into(),
+            attempt_id: Some(index.to_string()),
+            result: if index == 0 {
+                BinaryOutcome::Pass
+            } else {
+                BinaryOutcome::Fail
+            },
+            weight: Some(1.0),
+        })
+        .collect::<Vec<_>>();
+    let report = consistency(&ConsistencyInput {
+        attempts: attempts.clone(),
+        k: 2,
+    })
+    .unwrap();
+    assert!(report.tasks[0].pass_power_k.unwrap().is_finite());
+    assert_eq!(report.tasks[0].pass_power_k, Some(0.0));
+
+    attempts[1].weight = Some(2.0);
+    assert!(
+        consistency(&ConsistencyInput { attempts, k: 2 })
+            .unwrap_err()
+            .contains("consistent")
+    );
 }
 
 #[test]
@@ -245,6 +294,13 @@ fn degenerate_kappa_is_not_treated_as_unbounded_evidence() {
         calibrate_detailed(&mut CalibrationJudge, "judge-v2", "rubric-v2", &cases).unwrap();
     assert_eq!(report.cohen_kappa, None);
     assert!(require_minimum_kappa(&report, 0.0).is_err());
+}
+
+#[test]
+fn calibration_rejects_empty_identity_metadata() {
+    let cases = vec![calibration_case("one", Status::Pass, None)];
+    assert!(calibrate_detailed(&mut CalibrationJudge, " ", "rubric", &cases).is_err());
+    assert!(calibrate_detailed(&mut CalibrationJudge, "judge", "\t", &cases).is_err());
 }
 
 #[test]

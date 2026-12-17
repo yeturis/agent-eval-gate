@@ -653,9 +653,18 @@ pub fn attribute_reports(
                 continue;
             }
             let baseline_verdict = baseline_case.and_then(|case| {
-                case.verdicts
-                    .get(assertion_index)
+                let matching: Vec<_> = case
+                    .verdicts
+                    .iter()
                     .filter(|candidate| candidate.assertion == verdict.assertion)
+                    .collect();
+                if matching.len() == 1 {
+                    matching.first().copied()
+                } else {
+                    case.verdicts
+                        .get(assertion_index)
+                        .filter(|candidate| candidate.assertion == verdict.assertion)
+                }
             });
             for fault in &verdict.candidates {
                 let category_changed = changes.contains(fault);

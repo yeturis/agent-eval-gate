@@ -78,16 +78,16 @@ cargo run --locked -- consistency fixtures/consistency.json --k 3
 cargo run --locked -- mix fixtures/mix.json
 ```
 
-`compare` accepts paired observations with `baseline` and `current` values (`pass`/`fail`, booleans, or numeric 0/1). It excludes abstentions and invalid values, reports both rates and their paired delta, and includes a confidence interval. Independent cases use a paired-normal confidence interval and an exact two-sided McNemar p-value. When `cluster_id` is present, the confidence interval is a deterministic, seedable percentile bootstrap that resamples whole clusters. The input object can set `confidence`, `bootstrap_replicates`, and `seed`; command-line options override those values.
+`compare` accepts paired observations with `baseline` and `current` values (`pass`/`fail`, booleans, or numeric 0/1). It excludes abstentions and invalid outcomes, reports both rates and their paired delta, and includes a confidence interval. Explicit weights must be finite and nonnegative, with a finite positive total. Independent cases use a paired-normal confidence interval and an exact two-sided McNemar p-value. When `cluster_id` is present, the confidence interval is a deterministic, seedable percentile bootstrap that resamples whole clusters. The input object can set `confidence`, `bootstrap_replicates`, and `seed`; command-line options override those values.
 
 `consistency` accepts one record per attempt. Its per-task `eligible_attempts` and `excluded_attempts` distinguish binary attempts from abstentions or invalid records. A task is eligible when it has at least `k` valid attempts. The report uses:
 
 - `pass^k`: the unbiased probability that `k` sampled attempts all pass.
 - `pass@k`: the unbiased probability that at least one of `k` sampled attempts passes.
 
-The aggregate is an optional production-weighted mean across eligible tasks. Use the same `weight` on all attempts of a task. The report always exposes eligible and excluded task and attempt denominators.
+The aggregate is an optional production-weighted mean across eligible tasks. Each task must use the same `weight` on all attempts; inconsistent or overflowing aggregate weights are rejected. The report always exposes eligible and excluded task and attempt denominators.
 
-`mix` groups cases into `positive`, `negative`, and `edge`. It reports counts, exclusions, observed shares, and pass rates. An optional `production_weights` object gives the target production share for each group; the report then includes a production-weighted pass rate. A separate weights file can be passed with `--production-weights`.
+`mix` groups cases into `positive`, `negative`, and `edge`. It reports counts, exclusions, observed shares, and pass rates. An optional `production_weights` object gives the target production share for each group; the report then includes a production-weighted pass rate. Nonfinite totals are rejected. A separate weights file can be passed with `--production-weights`.
 
 The checked-in files exercise only these local fixtures. They are not production validation and do not establish production reliability.
 

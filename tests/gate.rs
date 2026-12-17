@@ -299,6 +299,33 @@ fn counterfactual_cannot_confirm_a_failure_that_already_existed() {
 }
 
 #[test]
+fn attribution_matches_baseline_assertions_after_reordering() {
+    let baseline_suite = suite();
+    let mut baseline = evaluate(&baseline_suite, None, None);
+    baseline.cases[0].verdicts.reverse();
+    let mut current_suite = fixture(include_str!("../fixtures/failing.json"));
+    current_suite.cases[0].id = "shipping-order".into();
+    let current = evaluate(&current_suite, None, None);
+    let probe = CounterfactualProbe {
+        id: "reordered-revert".into(),
+        case_id: "shipping-order".into(),
+        assertion_index: 0,
+        fault: Fault::Instructions,
+        without_change_status: Status::Pass,
+        detail: None,
+    };
+
+    let report = attribute_reports(&baseline, &current, &current_suite, &[probe]);
+    let finding = report
+        .findings
+        .iter()
+        .find(|item| item.fault == Fault::Instructions)
+        .unwrap();
+    assert_eq!(finding.level, AttributionLevel::Confirmed);
+    assert_eq!(finding.evidence.baseline_status, Some(Status::Pass));
+}
+
+#[test]
 fn local_benchmark_reports_deterministic_and_judge_tiers_without_network() {
     let suite = fixture(include_str!("../fixtures/benchmark.json"));
     let config: JudgeConfig =
