@@ -5,8 +5,10 @@ use std::process::Command;
 use std::process::ExitCode;
 
 use agent_eval_gate::{
-    CalibrationCase, JudgeConfig, Status, Suite, attribution, calibrate, classify_changes,
-    evaluate, judge::HttpJudge, validate,
+    BenchmarkJudgeMode, CalibrationCase, CounterfactualProbe, Judge, JudgeConfig, Report, Status,
+    Suite, attribute_reports, attribution, benchmark, calibrate, classify_changes, evaluate,
+    judge::{FixtureJudge, HttpJudge},
+    validate,
 };
 
 fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
@@ -47,7 +49,32 @@ fn run() -> Result<Status, String> {
             "agent-eval-gate <suite.json> [--judge-config <config.json>] [--changes-from-git <base>] [--judge-url <url>] [--judge-token-env <name>]"
         );
         println!(
+            "agent-eval-gate benchmark <suite.json> --judge-config <config.json> [--iterations <n>] [--judge-url <url>] [--judge-token-env <name>]"
+        );
+        println!(
+            "agent-eval-gate attribute <baseline-report.json> <current-report.json> <current-suite.json> [--probes <probes.json>]"
+        );
+        println!(
             "The CLI runs deterministic checks only; semantic assertions need review without a judge adapter."
+        );
+        return Ok(Status::Pass);
+    }
+    if args[0] == "attribute" {
+        if args.len() != 4 && args.len() != 6 {
+            return Err("usage: agent-eval-gate attribute <baseline-report.json> <current-report.json> <current-suite.json> [--probes <probes.json>]".into());
+        }
+        let baseline: Report = read(&args[1])?;
+        let current: Report = read(&args[2])?;
+        let suite: Suite = read(&args[3])?;
+        let probes: Vec<CounterfactualProbe> = match args.get(4).map(String::as_str) {
+            None => Vec::new(),
+            Some("--probes") => read(&args[5])?,
+            Some(_) => return Err("invalid attribution option".into()),
+        };
+        let report = attribute_reports(&baseline, &current, &suite, &probes);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
         );
         return Ok(Status::Pass);
     }
@@ -82,6 +109,65 @@ fn run() -> Result<Status, String> {
         println!(
             "{}",
             serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+        );
+        return Ok(Status::Pass);
+    }
+    if args[0] == "benchmark" {
+        if args.len() < 4 {
+            return Err("usage: agent-eval-gate benchmark <suite.json> --judge-config <config.json> [--iterations <n>] [--judge-url <url>] [--judge-token-env <name>]".into());
+        }
+        let suite: Suite = read(&args[1])?;
+        validate(&suite)?;
+        let mut config: Option<JudgeConfig> = None;
+        let mut url = None;
+        let mut token = None;
+        let mut iterations = 1;
+        let mut index = 2;
+        while index < args.len() {
+            match (args[index].as_str(), args.get(index + 1)) {
+                ("--judge-config", Some(value)) => config = Some(read(value)?),
+                ("--judge-url", Some(value)) => url = Some(value.clone()),
+                ("--judge-token-env", Some(value)) => token = Some(value.clone()),
+                ("--iterations", Some(value)) => {
+                    iterations = value
+                        .parse()
+                        .map_err(|_| "--iterations must be a positive integer".to_string())?;
+                }
+                _ => return Err("invalid benchmark option".into()),
+            }
+            index += 2;
+        }
+        let config = config.ok_or("benchmark requires --judge-config")?;
+        if token.is_some() && url.is_none() {
+            return Err("--judge-token-env requires --judge-url".into());
+        }
+        let (mut local, mut hosted): (Option<FixtureJudge>, Option<HttpJudge>) =
+            match url.as_deref() {
+                Some(endpoint) => (
+                    None,
+                    Some(HttpJudge::new(
+                        endpoint,
+                        token,
+                        &config.model,
+                        &config.rubric_version,
+                    )?),
+                ),
+                None => (Some(FixtureJudge), None),
+            };
+        let mode = if hosted.is_some() {
+            BenchmarkJudgeMode::HostedHttp
+        } else {
+            BenchmarkJudgeMode::LocalFixture
+        };
+        let judge: &mut dyn Judge = if let Some(judge) = hosted.as_mut() {
+            judge
+        } else {
+            local.as_mut().ok_or("local fixture judge is unavailable")?
+        };
+        let report = benchmark(&suite, Some(judge), Some(&config), iterations, mode)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
         );
         return Ok(Status::Pass);
     }

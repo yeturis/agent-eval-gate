@@ -8,6 +8,28 @@ use tempfile::NamedTempFile;
 
 use crate::{Judge, JudgeResult, Trace};
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FixtureJudge;
+
+impl Judge for FixtureJudge {
+    fn evaluate(
+        &mut self,
+        case_id: &str,
+        _rubric: &str,
+        trace: &Trace,
+    ) -> Result<JudgeResult, String> {
+        trace
+            .evidence
+            .get("fixture_judge")
+            .cloned()
+            .ok_or_else(|| format!("case {case_id} is missing evidence.fixture_judge"))
+            .and_then(|value| {
+                serde_json::from_value(value)
+                    .map_err(|error| format!("invalid fixture judge result for {case_id}: {error}"))
+            })
+    }
+}
+
 pub struct HttpJudge {
     endpoint: String,
     token_env: Option<String>,

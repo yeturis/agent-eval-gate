@@ -210,6 +210,97 @@ fn classifier_detects_instruction_paths_including_copilot_and_deduplicates() {
 }
 
 #[test]
+fn report_comparison_keeps_faults_as_candidates_until_counterfactual_confirmation() {
+    let baseline_suite = suite();
+    let baseline = evaluate(&baseline_suite, None, None);
+    let mut current_suite = fixture(include_str!("../fixtures/failing.json"));
+    current_suite.cases[0].id = "shipping-order".into();
+    let current = evaluate(&current_suite, None, None);
+
+    let candidates = attribute_reports(&baseline, &current, &current_suite, &[]);
+    assert!(
+        candidates
+            .findings
+            .iter()
+            .any(|finding| finding.fault == Fault::Instructions
+                && finding.level == AttributionLevel::Candidate)
+    );
+    let probe = CounterfactualProbe {
+        id: "revert-instructions".into(),
+        case_id: "shipping-order".into(),
+        assertion_index: 0,
+        fault: Fault::Instructions,
+        without_change_status: Status::Pass,
+        detail: Some("baseline instruction used without the proposed edit".into()),
+    };
+    let confirmed = attribute_reports(&baseline, &current, &current_suite, &[probe]);
+    let instruction = confirmed
+        .findings
+        .iter()
+        .find(|finding| finding.fault == Fault::Instructions && finding.assertion_index == 0)
+        .unwrap();
+    assert_eq!(instruction.level, AttributionLevel::Confirmed);
+    assert_eq!(instruction.evidence.baseline_status, Some(Status::Pass));
+    assert_eq!(
+        instruction
+            .evidence
+            .counterfactual
+            .as_ref()
+            .unwrap()
+            .without_change_status,
+        Status::Pass
+    );
+}
+
+#[test]
+fn counterfactual_cannot_confirm_a_failure_that_already_existed() {
+    let baseline_suite = fixture(include_str!("../fixtures/failing.json"));
+    let baseline = evaluate(&baseline_suite, None, None);
+    let current = evaluate(&baseline_suite, None, None);
+    let probe = CounterfactualProbe {
+        id: "unrelated-revert".into(),
+        case_id: "shipping-order".into(),
+        assertion_index: 0,
+        fault: Fault::Instructions,
+        without_change_status: Status::Pass,
+        detail: None,
+    };
+    let report = attribute_reports(&baseline, &current, &baseline_suite, &[probe]);
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.level == AttributionLevel::Candidate)
+    );
+}
+
+#[test]
+fn local_benchmark_reports_deterministic_and_judge_tiers_without_network() {
+    let suite = fixture(include_str!("../fixtures/benchmark.json"));
+    let config: JudgeConfig =
+        serde_json::from_str(include_str!("../fixtures/benchmark-judge.json")).unwrap();
+    let mut judge = judge::FixtureJudge;
+    let report = benchmark(
+        &suite,
+        Some(&mut judge),
+        Some(&config),
+        2,
+        BenchmarkJudgeMode::LocalFixture,
+    )
+    .unwrap();
+    assert_eq!(report.scope, "local fixture; not a production benchmark");
+    assert_eq!(report.deterministic.iterations, 2);
+    assert_eq!(report.deterministic.cases, 2);
+    assert_eq!(report.deterministic.verdicts, 4);
+    assert_eq!(report.deterministic.pass, 2);
+    assert_eq!(report.deterministic.judge_calls, 0);
+    assert_eq!(report.judge.cases, 2);
+    assert_eq!(report.judge.verdicts, 2);
+    assert_eq!(report.judge.pass, 2);
+    assert_eq!(report.judge.judge_calls, 2);
+}
+
+#[test]
 fn cli_exit_codes_distinguish_failure_and_review() {
     let exe = env!("CARGO_BIN_EXE_agent-eval-gate");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -226,4 +317,28 @@ fn cli_exit_codes_distinguish_failure_and_review() {
             .status;
         assert_eq!(status.code(), Some(expected), "{name}");
     }
+}
+
+#[test]
+fn cli_benchmark_uses_the_checked_in_offline_fixture() {
+    let exe = env!("CARGO_BIN_EXE_agent-eval-gate");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = std::process::Command::new(exe)
+        .current_dir(root)
+        .args([
+            "benchmark",
+            "fixtures/benchmark.json",
+            "--judge-config",
+            "fixtures/benchmark-judge.json",
+            "--iterations",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report: BenchmarkReport = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report.judge_mode, BenchmarkJudgeMode::LocalFixture);
+    assert!(report.scope.contains("not a production benchmark"));
+    assert_eq!(report.deterministic.judge_calls, 0);
+    assert_eq!(report.judge.judge_calls, 2);
 }

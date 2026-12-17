@@ -1,0 +1,14 @@
+{
+  "model": "local-fixture",
+  "rubric_version": "benchmark-v1",
+  "minimum_samples": 10,
+  "minimum_agreement": 1.0,
+  "minimum_confidence": 0.95,
+  "maximum_calls": 10,
+  "calibration": {
+    "model": "local-fixture",
+    "rubric_version": "benchmark-v1",
+    "samples": 10,
+    "agreement": 1.0
+  }
+}

@@ -201,6 +201,93 @@ pub struct Report {
     pub semantic_pending: usize,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttributionLevel {
+    Candidate,
+    Confirmed,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CounterfactualProbe {
+    pub id: String,
+    pub case_id: String,
+    pub assertion_index: usize,
+    pub fault: Fault,
+    pub without_change_status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CounterfactualEvidence {
+    pub probe_id: String,
+    pub without_change_status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootCauseEvidence {
+    pub baseline_status: Option<Status>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_detail: Option<String>,
+    pub current_status: Status,
+    pub current_detail: String,
+    pub category_changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counterfactual: Option<CounterfactualEvidence>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootCauseFinding {
+    pub case_id: String,
+    pub assertion_index: usize,
+    pub fault: Fault,
+    pub level: AttributionLevel,
+    pub evidence: RootCauseEvidence,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttributionReport {
+    pub baseline_status: Status,
+    pub current_status: Status,
+    pub findings: Vec<RootCauseFinding>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BenchmarkJudgeMode {
+    LocalFixture,
+    HostedHttp,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BenchmarkTierReport {
+    pub iterations: usize,
+    pub cases: usize,
+    pub verdicts: usize,
+    pub pass: usize,
+    pub fail: usize,
+    pub needs_review: usize,
+    pub judge_calls: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BenchmarkReport {
+    pub scope: String,
+    pub judge_mode: BenchmarkJudgeMode,
+    pub deterministic: BenchmarkTierReport,
+    pub judge: BenchmarkTierReport,
+}
+
 pub trait Judge {
     fn evaluate(
         &mut self,
@@ -522,6 +609,164 @@ pub fn attribution(report: &mut Report, suite: &Suite) {
                 .sort_by_key(|fault| (!changes.contains(fault), fault.clone()));
         }
     }
+}
+
+pub fn attribute_reports(
+    baseline: &Report,
+    current: &Report,
+    current_suite: &Suite,
+    probes: &[CounterfactualProbe],
+) -> AttributionReport {
+    let changes: BTreeSet<_> = current_suite.changes.iter().map(Fault::from).collect();
+    let mut findings = Vec::new();
+    for current_case in &current.cases {
+        let baseline_case = baseline
+            .cases
+            .iter()
+            .find(|case| case.id == current_case.id);
+        for (assertion_index, verdict) in current_case.verdicts.iter().enumerate() {
+            if verdict.status != Status::Fail {
+                continue;
+            }
+            let baseline_verdict = baseline_case.and_then(|case| {
+                case.verdicts
+                    .get(assertion_index)
+                    .filter(|candidate| candidate.assertion == verdict.assertion)
+            });
+            for fault in &verdict.candidates {
+                let category_changed = changes.contains(fault);
+                if !category_changed {
+                    continue;
+                }
+                let probe = probes.iter().find(|probe| {
+                    probe.case_id == current_case.id
+                        && probe.assertion_index == assertion_index
+                        && probe.fault == *fault
+                });
+                let confirmed = baseline_verdict
+                    .is_some_and(|verdict| verdict.status == Status::Pass)
+                    && probe
+                        .map(|probe| probe.without_change_status == Status::Pass)
+                        .unwrap_or(false);
+                findings.push(RootCauseFinding {
+                    case_id: current_case.id.clone(),
+                    assertion_index,
+                    fault: fault.clone(),
+                    level: if confirmed {
+                        AttributionLevel::Confirmed
+                    } else {
+                        AttributionLevel::Candidate
+                    },
+                    evidence: RootCauseEvidence {
+                        baseline_status: baseline_verdict.map(|verdict| verdict.status.clone()),
+                        baseline_detail: baseline_verdict.map(|verdict| verdict.detail.clone()),
+                        current_status: verdict.status.clone(),
+                        current_detail: verdict.detail.clone(),
+                        category_changed,
+                        counterfactual: probe.map(|probe| CounterfactualEvidence {
+                            probe_id: probe.id.clone(),
+                            without_change_status: probe.without_change_status.clone(),
+                            detail: probe.detail.clone(),
+                        }),
+                    },
+                });
+            }
+        }
+    }
+    AttributionReport {
+        baseline_status: baseline.status.clone(),
+        current_status: current.status.clone(),
+        findings,
+    }
+}
+
+fn benchmark_suite(suite: &Suite, semantic: bool) -> Suite {
+    Suite {
+        cases: suite
+            .cases
+            .iter()
+            .filter_map(|case| {
+                let assertions: Vec<_> = case
+                    .assertions
+                    .iter()
+                    .filter(|assertion| matches!(assertion, Assertion::Semantic { .. }) == semantic)
+                    .cloned()
+                    .collect();
+                if assertions.is_empty() {
+                    None
+                } else {
+                    Some(Case {
+                        id: case.id.clone(),
+                        trace: case.trace.clone(),
+                        assertions,
+                    })
+                }
+            })
+            .collect(),
+        changes: suite.changes.clone(),
+    }
+}
+
+fn benchmark_tier(report: &Report, totals: &mut BenchmarkTierReport) {
+    totals.cases += report.cases.len();
+    totals.verdicts += report
+        .cases
+        .iter()
+        .map(|case| case.verdicts.len())
+        .sum::<usize>();
+    for case in &report.cases {
+        match case.status {
+            Status::Pass => totals.pass += 1,
+            Status::Fail => totals.fail += 1,
+            Status::NeedsReview => totals.needs_review += 1,
+        }
+    }
+    totals.judge_calls += report.judge_calls;
+}
+
+pub fn benchmark(
+    suite: &Suite,
+    mut judge: Option<&mut dyn Judge>,
+    config: Option<&JudgeConfig>,
+    iterations: usize,
+    judge_mode: BenchmarkJudgeMode,
+) -> Result<BenchmarkReport, String> {
+    if iterations == 0 {
+        return Err("benchmark iterations must be greater than zero".into());
+    }
+    let deterministic_suite = benchmark_suite(suite, false);
+    let judge_suite = benchmark_suite(suite, true);
+    let mut deterministic = BenchmarkTierReport {
+        iterations,
+        cases: 0,
+        verdicts: 0,
+        pass: 0,
+        fail: 0,
+        needs_review: 0,
+        judge_calls: 0,
+    };
+    let mut judge_tier = deterministic.clone();
+    for _ in 0..iterations {
+        benchmark_tier(
+            &evaluate(&deterministic_suite, None, None),
+            &mut deterministic,
+        );
+        let report = match judge.as_mut() {
+            Some(judge) => evaluate(&judge_suite, Some(&mut **judge), config),
+            None => evaluate(&judge_suite, None, config),
+        };
+        benchmark_tier(&report, &mut judge_tier);
+    }
+    let scope = match judge_mode {
+        BenchmarkJudgeMode::LocalFixture => "local fixture; not a production benchmark",
+        BenchmarkJudgeMode::HostedHttp => "user-supplied HTTP endpoint; not a production benchmark",
+    };
+    Ok(BenchmarkReport {
+        scope: scope.into(),
+        judge_mode,
+        deterministic,
+        judge: judge_tier,
+    })
 }
 
 pub fn classify_changes(paths: &[String]) -> Vec<Change> {

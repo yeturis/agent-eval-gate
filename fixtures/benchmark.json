@@ -1,0 +1,34 @@
+{
+  "cases": [
+    {
+      "id": "deterministic-local",
+      "trace": {
+        "calls": [
+          {"tool": "get_order", "arguments": {"order_id": "a1"}},
+          {"tool": "record_quote", "arguments": {"order_id": "a1", "fee": 500}}
+        ],
+        "output": {"fee": 500},
+        "evidence": {
+          "shipping": {"fee": 500}
+        }
+      },
+      "assertions": [
+        {"tool_sequence": {"expected": ["get_order", "record_quote"]}},
+        {"field_from_evidence": {"field": "fee", "evidence": "shipping.fee"}}
+      ]
+    },
+    {
+      "id": "judge-local",
+      "trace": {
+        "calls": [],
+        "output": {"summary": "Shipping costs $5."},
+        "evidence": {
+          "fixture_judge": {"status": "pass", "confidence": 0.98}
+        }
+      },
+      "assertions": [
+        {"semantic": {"rubric": "The answer clearly states the shipping cost."}}
+      ]
+    }
+  ]
+}

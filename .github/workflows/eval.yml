@@ -25,3 +25,5 @@ jobs:
           else
             cargo run --locked -- fixtures/passing.json
           fi
+      - name: Local benchmark fixture
+        run: cargo run --locked -- benchmark fixtures/benchmark.json --judge-config fixtures/benchmark-judge.json --iterations 3
