@@ -1,0 +1,14 @@
+{
+  "production_weights": {
+    "positive": 0.7,
+    "negative": 0.2,
+    "edge": 0.1
+  },
+  "observations": [
+    {"id": "normal-pass", "case_mix": "positive", "result": "pass"},
+    {"id": "normal-pass-2", "case_mix": "positive", "result": "pass"},
+    {"id": "must-not-act", "case_mix": "negative", "result": "fail"},
+    {"id": "rare-input", "case_mix": "edge", "result": "pass"},
+    {"id": "human-review", "case_mix": "edge", "result": "needs_review"}
+  ]
+}

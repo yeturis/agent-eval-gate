@@ -1,0 +1,14 @@
+{
+  "confidence": 0.95,
+  "bootstrap_replicates": 1000,
+  "seed": 42,
+  "observations": [
+    {"id": "a-1", "baseline": "fail", "current": "pass", "cluster_id": "tenant-a"},
+    {"id": "a-2", "baseline": "pass", "current": "pass", "cluster_id": "tenant-a"},
+    {"id": "b-1", "baseline": "fail", "current": "pass", "cluster_id": "tenant-b"},
+    {"id": "b-2", "baseline": "fail", "current": "fail", "cluster_id": "tenant-b"},
+    {"id": "c-1", "baseline": "pass", "current": "pass", "cluster_id": "tenant-c"},
+    {"id": "c-2", "baseline": "pass", "current": "fail", "cluster_id": "tenant-c"},
+    {"id": "invalid", "baseline": "pass", "current": "needs_review", "cluster_id": "tenant-c"}
+  ]
+}

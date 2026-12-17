@@ -68,6 +68,29 @@ cargo run --locked -- attribute baseline-report.json current-report.json current
 
 An exact probe changes a category to `confirmed` only when the matching baseline verdict passed and the report from the run without that change also passed. Other outcomes stay candidates. A probe is caller-supplied evidence; the gate does not mutate or replay an agent to create it.
 
+## Statistical evaluation
+
+These commands run locally and write JSON reports:
+
+```sh
+cargo run --locked -- compare fixtures/compare.json
+cargo run --locked -- consistency fixtures/consistency.json --k 3
+cargo run --locked -- mix fixtures/mix.json
+```
+
+`compare` accepts paired observations with `baseline` and `current` values (`pass`/`fail`, booleans, or numeric 0/1). It excludes abstentions and invalid values, reports both rates and their paired delta, and includes a confidence interval. Independent cases use a paired-normal confidence interval and an exact two-sided McNemar p-value. When `cluster_id` is present, the confidence interval is a deterministic, seedable percentile bootstrap that resamples whole clusters. The input object can set `confidence`, `bootstrap_replicates`, and `seed`; command-line options override those values.
+
+`consistency` accepts one record per attempt. Its per-task `eligible_attempts` and `excluded_attempts` distinguish binary attempts from abstentions or invalid records. A task is eligible when it has at least `k` valid attempts. The report uses:
+
+- `pass^k`: the unbiased probability that `k` sampled attempts all pass.
+- `pass@k`: the unbiased probability that at least one of `k` sampled attempts passes.
+
+The aggregate is an optional production-weighted mean across eligible tasks. Use the same `weight` on all attempts of a task. The report always exposes eligible and excluded task and attempt denominators.
+
+`mix` groups cases into `positive`, `negative`, and `edge`. It reports counts, exclusions, observed shares, and pass rates. An optional `production_weights` object gives the target production share for each group; the report then includes a production-weighted pass rate. A separate weights file can be passed with `--production-weights`.
+
+The checked-in files exercise only these local fixtures. They are not production validation and do not establish production reliability.
+
 ## Semantic judges
 
 Use the Rust `Judge` trait if you need a semantic evaluator. The CLI also includes `HttpJudge`: it uses `curl` to call an HTTP(S) endpoint, accepts direct `{"status":"pass","confidence":0.95}` responses or OpenAI-compatible `choices[0].message.content`, and sends the model, rubric version, case ID, and trace. An unconfigured semantic assertion returns `needs_review`.
@@ -77,9 +100,18 @@ cargo run --locked -- fixtures/semantic.json --judge-config judge.json --judge-u
 cargo run --locked -- calibrate calibration-cases.json --judge-url https://your-judge.example/v1/chat/completions --model your-model --rubric-version shipping-v1 --judge-token-env JUDGE_TOKEN
 ```
 
-The optional token is read from an environment variable and is not placed in process arguments. The host chooses the endpoint and is responsible for data disclosure. `calibrate` reports agreement on explicitly labeled pass/fail cases; it does not claim a model is calibrated without evidence. The live integration test starts a local HTTP endpoint and exercises real `curl` requests, including the OpenAI-compatible response shape; it does not call a hosted model.
+The optional token is read from an environment variable and is not placed in process arguments. The host chooses the endpoint and is responsible for data disclosure. `calibrate` reports raw agreement, Cohen's kappa, eligible and excluded samples, abstentions, and invalid-confidence results. Cases whose trace evidence contains `inter_rater_labels` also receive pairwise human-agreement metrics. Use `--minimum-kappa <value>` to make the calibration command fail closed when kappa is unavailable or below the supplied value. `kappa` is undefined for degenerate label distributions and is reported as `null`; it is never substituted with perfect agreement.
 
-Judge configuration requires a model ID, rubric version, a matching calibration record, a minimum sample count and agreement score, a minimum per-verdict confidence, and a suite-wide call budget. Calibration is caller-supplied; the SDK does not claim a model is calibrated by default or measure agreement for you. It rejects mismatched model/rubric, insufficient samples or agreement, low or invalid confidence, and exhausted budgets. Judge failures are explicit; judge-reported failure is not proof of root cause. The caller supplies a trusted judge adapter and owns any model costs or data disclosure.
+```sh
+agent-eval-gate calibrate calibration-cases.json \
+  --judge-url https://your-judge.example/v1/chat/completions \
+  --model your-model --rubric-version shipping-v1 \
+  --minimum-kappa 0.6
+```
+
+The command does not claim that a model is calibrated without this evidence. The live integration test starts a local HTTP endpoint and exercises real `curl` requests, including the OpenAI-compatible response shape; it does not call a hosted model.
+
+Judge configuration requires a model ID, rubric version, a matching calibration record, a minimum sample count and agreement score, a minimum per-verdict confidence, and a suite-wide call budget. Optional `minimum_kappa` requires a matching `calibration.kappa` value and blocks the judge when it is missing or too low. Calibration is caller-supplied; the SDK does not claim a model is calibrated by default. It rejects mismatched model/rubric, insufficient samples or agreement, low or invalid confidence, and exhausted budgets. Judge failures are explicit; judge-reported failure is not proof of root cause. The caller supplies a trusted judge adapter and owns any model costs or data disclosure.
 
 ## Reproducible local benchmark
 
@@ -89,7 +121,7 @@ Run the checked-in fixture for both deterministic and judge tiers:
 cargo run --locked -- benchmark fixtures/benchmark.json --judge-config fixtures/benchmark-judge.json --iterations 3
 ```
 
-The report contains case, verdict, status, and judge-call counts per tier for the exact same fixture and iteration count. The local `FixtureJudge` reads its expected result from `trace.evidence.fixture_judge`; it makes no HTTP request. Its output is explicitly labeled `local fixture; not a production benchmark`.
+The report contains case, verdict, status, and judge-call counts per tier for the exact same fixture and iteration count. It also includes per-task `pass^k` and `pass@k` statistics for `k = iterations`, with eligible and excluded denominators. The local `FixtureJudge` reads its expected result from `trace.evidence.fixture_judge`; it makes no HTTP request. Its output is explicitly labeled `local fixture; not a production benchmark`.
 
 An optional `--judge-url` switches the benchmark to `HttpJudge`, with the existing optional `--judge-token-env` behavior:
 
@@ -97,7 +129,7 @@ An optional `--judge-url` switches the benchmark to `HttpJudge`, with the existi
 cargo run --locked -- benchmark fixtures/benchmark.json --judge-config hosted-judge.json --judge-url https://your-judge.example/v1/chat/completions --judge-token-env JUDGE_TOKEN
 ```
 
-That path still reports `user-supplied HTTP endpoint; not a production benchmark`. No hosted credentials or production endpoint are included, and the local command is the only benchmark validated by this repository.
+That path still reports `user-supplied HTTP endpoint; not a production benchmark`. No hosted credentials or production endpoint are included, and the local fixture command is the only benchmark validated by this repository. No production validation is performed.
 
 For a fail-closed CI policy, treat exit `2` as blocking until a human reviews the case. The example semantic fixture demonstrates this without an adapter. The gate's evidence assertion only checks a field against supplied evidence; it does not prove the evidence itself was collected from an authoritative or fresh source. Use [Agent Audit](https://github.com/yeturis/agent-audit) for that boundary, [Agent Policy Lookup](https://github.com/yeturis/agent-policy-lookup) for policy selection, or [Agent Workflow Replay](https://github.com/yeturis/agent-workflow-replay) for guarded replay.
 

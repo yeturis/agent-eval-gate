@@ -5,11 +5,17 @@ use std::process::Command;
 use std::process::ExitCode;
 
 use agent_eval_gate::{
-    BenchmarkJudgeMode, CalibrationCase, CounterfactualProbe, Judge, JudgeConfig, Report, Status,
-    Suite, attribute_reports, attribution, benchmark, calibrate, classify_changes, evaluate,
+    BenchmarkJudgeMode, BenchmarkReport, BenchmarkStatistics, CalibrationCase, CounterfactualProbe,
+    Judge, JudgeConfig, Report, Status, Suite, attribute_reports, attribution, benchmark_detailed,
+    classify_changes, evaluate,
     judge::{FixtureJudge, HttpJudge},
+    stats::{
+        CaseMixKind, calibrate_detailed, case_mix, compare, consistency, parse_compare_json,
+        parse_consistency_json, parse_mix_json, require_minimum_kappa,
+    },
     validate,
 };
+use serde::Serialize;
 
 fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
     let text =
@@ -42,6 +48,25 @@ fn git_changes(base: &str) -> Result<Vec<String>, String> {
         })
 }
 
+fn read_text(path: &str) -> Result<String, String> {
+    fs::read_to_string(Path::new(path)).map_err(|error| format!("cannot read {path}: {error}"))
+}
+
+#[derive(Serialize)]
+struct EnrichedBenchmarkReport {
+    #[serde(flatten)]
+    benchmark: BenchmarkReport,
+    statistics: BenchmarkStatistics,
+}
+
+fn parse_finite(value: &str, option: &str) -> Result<f64, String> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| format!("{option} must be a finite number"))
+}
+
 fn run() -> Result<Status, String> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -55,9 +80,20 @@ fn run() -> Result<Status, String> {
             "agent-eval-gate attribute <baseline-report.json> <current-report.json> <current-suite.json> [--probes <probes.json>]"
         );
         println!(
+            "agent-eval-gate compare <observations.json> [--confidence <0-1>] [--bootstrap-replicates <n>] [--seed <n>]"
+        );
+        println!("agent-eval-gate consistency <attempts.json> [--k <n>]");
+        println!("agent-eval-gate mix <cases.json> [--production-weights <weights.json>]");
+        println!(
+            "agent-eval-gate calibrate <cases.json> --judge-url <url> --model <model> --rubric-version <version> [--minimum-kappa <-1..1>]"
+        );
+        println!(
             "The CLI runs deterministic checks only; semantic assertions need review without a judge adapter."
         );
         return Ok(Status::Pass);
+    }
+    if args.is_empty() {
+        return Err("usage: agent-eval-gate <suite.json> [--judge-config <config.json>] [--changes-from-git <base>]".into());
     }
     if args[0] == "attribute" {
         if args.len() != 4 && args.len() != 6 {
@@ -78,18 +114,104 @@ fn run() -> Result<Status, String> {
         );
         return Ok(Status::Pass);
     }
-    if args.is_empty() {
-        return Err("usage: agent-eval-gate <suite.json> [--judge-config <config.json>] [--changes-from-git <base>]".into());
+    if args[0] == "compare" {
+        if args.len() < 2 {
+            return Err("usage: agent-eval-gate compare <observations.json> [--confidence <0-1>] [--bootstrap-replicates <n>] [--seed <n>]".into());
+        }
+        let mut input = parse_compare_json(&read_text(&args[1])?)?;
+        let mut index = 2;
+        while index < args.len() {
+            match (args[index].as_str(), args.get(index + 1)) {
+                ("--confidence", Some(value)) => {
+                    input.confidence = parse_finite(value, "--confidence")?;
+                }
+                ("--bootstrap-replicates", Some(value)) => {
+                    input.bootstrap_replicates = value
+                        .parse()
+                        .map_err(|_| "--bootstrap-replicates must be an integer".to_string())?;
+                }
+                ("--seed", Some(value)) => {
+                    input.seed = value
+                        .parse()
+                        .map_err(|_| "--seed must be an integer".to_string())?;
+                }
+                _ => return Err("invalid compare option".into()),
+            }
+            index += 2;
+        }
+        let report = compare(&input)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
+        );
+        return Ok(Status::Pass);
+    }
+    if args[0] == "consistency" {
+        if args.len() < 2 {
+            return Err("usage: agent-eval-gate consistency <attempts.json> [--k <n>]".into());
+        }
+        let mut input = parse_consistency_json(&read_text(&args[1])?)?;
+        let mut index = 2;
+        while index < args.len() {
+            match (args[index].as_str(), args.get(index + 1)) {
+                ("--k", Some(value)) => {
+                    input.k = value
+                        .parse()
+                        .map_err(|_| "--k must be a positive integer".to_string())?;
+                }
+                _ => return Err("invalid consistency option".into()),
+            }
+            index += 2;
+        }
+        let report = consistency(&input)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
+        );
+        return Ok(Status::Pass);
+    }
+    if args[0] == "mix" {
+        if args.len() < 2 {
+            return Err(
+                "usage: agent-eval-gate mix <cases.json> [--production-weights <weights.json>]"
+                    .into(),
+            );
+        }
+        let mut input = parse_mix_json(&read_text(&args[1])?)?;
+        let mut index = 2;
+        while index < args.len() {
+            match (args[index].as_str(), args.get(index + 1)) {
+                ("--production-weights", Some(path)) => {
+                    let text = read_text(path)?;
+                    let value: serde_json::Value =
+                        serde_json::from_str(&text).map_err(|error| error.to_string())?;
+                    let weights = value.get("production_weights").cloned().unwrap_or(value);
+                    input.production_weights = serde_json::from_value::<
+                        std::collections::BTreeMap<CaseMixKind, f64>,
+                    >(weights)
+                    .map_err(|error| error.to_string())?;
+                }
+                _ => return Err("invalid mix option".into()),
+            }
+            index += 2;
+        }
+        let report = case_mix(&input)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
+        );
+        return Ok(Status::Pass);
     }
     if args[0] == "calibrate" {
         if args.len() < 8 {
-            return Err("usage: agent-eval-gate calibrate <cases.json> --judge-url <url> --model <model> --rubric-version <version> [--judge-token-env <name>]".into());
+            return Err("usage: agent-eval-gate calibrate <cases.json> --judge-url <url> --model <model> --rubric-version <version> [--judge-token-env <name>] [--minimum-kappa <-1..1>]".into());
         }
         let cases: Vec<CalibrationCase> = read(&args[1])?;
         let mut url = None;
         let mut model = None;
         let mut rubric = None;
         let mut token = None;
+        let mut minimum_kappa = None;
         let mut index = 2;
         while index < args.len() {
             match (args[index].as_str(), args.get(index + 1)) {
@@ -97,6 +219,9 @@ fn run() -> Result<Status, String> {
                 ("--model", Some(value)) => model = Some(value.as_str()),
                 ("--rubric-version", Some(value)) => rubric = Some(value.as_str()),
                 ("--judge-token-env", Some(value)) => token = Some(value.clone()),
+                ("--minimum-kappa", Some(value)) => {
+                    minimum_kappa = Some(parse_finite(value, "--minimum-kappa")?);
+                }
                 _ => return Err("invalid calibration option".into()),
             }
             index += 2;
@@ -105,7 +230,10 @@ fn run() -> Result<Status, String> {
             return Err("calibration requires URL, model, and rubric version".into());
         };
         let mut judge = HttpJudge::new(url, token, model, rubric)?;
-        let result = calibrate(&mut judge, model, rubric, &cases)?;
+        let result = calibrate_detailed(&mut judge, model, rubric, &cases)?;
+        if let Some(minimum) = minimum_kappa {
+            require_minimum_kappa(&result, minimum)?;
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
@@ -164,10 +292,15 @@ fn run() -> Result<Status, String> {
         } else {
             local.as_mut().ok_or("local fixture judge is unavailable")?
         };
-        let report = benchmark(&suite, Some(judge), Some(&config), iterations, mode)?;
+        let (report, statistics) =
+            benchmark_detailed(&suite, Some(judge), Some(&config), iterations, mode)?;
         println!(
             "{}",
-            serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
+            serde_json::to_string_pretty(&EnrichedBenchmarkReport {
+                benchmark: report,
+                statistics,
+            })
+            .map_err(|error| error.to_string())?
         );
         return Ok(Status::Pass);
     }

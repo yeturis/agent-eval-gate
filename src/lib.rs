@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub mod judge;
+pub mod stats;
 
 pub type Fields = BTreeMap<String, Value>;
 
@@ -117,7 +118,10 @@ pub struct JudgeCalibration {
     pub model: String,
     pub rubric_version: String,
     pub samples: usize,
+    #[serde(alias = "raw_agreement")]
     pub agreement: f64,
+    #[serde(default, alias = "cohen_kappa")]
+    pub kappa: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -143,6 +147,8 @@ pub fn calibrate(
         return Err("calibration requires labeled pass/fail cases".into());
     }
     let mut matches = 0;
+    let mut expected = Vec::new();
+    let mut actual = Vec::new();
     for case in cases {
         let result = judge.evaluate(&case.id, &case.rubric, &case.trace)?;
         if !result.confidence.is_finite() || !(0.0..=1.0).contains(&result.confidence) {
@@ -151,12 +157,15 @@ pub fn calibrate(
         if result.status == case.expected {
             matches += 1;
         }
+        expected.push(stats::BinaryOutcome::from_status(&case.expected));
+        actual.push(stats::BinaryOutcome::from_status(&result.status));
     }
     Ok(JudgeCalibration {
         model: model.into(),
         rubric_version: rubric_version.into(),
         samples: cases.len(),
         agreement: matches as f64 / cases.len() as f64,
+        kappa: stats::kappa(&expected, &actual),
     })
 }
 
@@ -169,6 +178,8 @@ pub struct JudgeConfig {
     pub minimum_agreement: f64,
     pub minimum_confidence: f64,
     pub maximum_calls: usize,
+    #[serde(default)]
+    pub minimum_kappa: Option<f64>,
     pub calibration: JudgeCalibration,
 }
 
@@ -280,12 +291,17 @@ pub struct BenchmarkTierReport {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct BenchmarkReport {
     pub scope: String,
     pub judge_mode: BenchmarkJudgeMode,
     pub deterministic: BenchmarkTierReport,
     pub judge: BenchmarkTierReport,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BenchmarkStatistics {
+    pub deterministic: stats::ConsistencyReport,
+    pub judge: stats::ConsistencyReport,
 }
 
 pub trait Judge {
@@ -418,6 +434,14 @@ fn judge_ready(config: &JudgeConfig) -> bool {
         && config.minimum_confidence.is_finite()
         && (0.0..=1.0).contains(&config.minimum_confidence)
         && config.minimum_samples > 0
+        && config.minimum_kappa.is_none_or(|minimum| {
+            minimum.is_finite()
+                && (-1.0..=1.0).contains(&minimum)
+                && config
+                    .calibration
+                    .kappa
+                    .is_some_and(|kappa| kappa.is_finite() && kappa >= minimum)
+        })
 }
 
 fn evaluate_case(
@@ -726,11 +750,21 @@ fn benchmark_tier(report: &Report, totals: &mut BenchmarkTierReport) {
 
 pub fn benchmark(
     suite: &Suite,
-    mut judge: Option<&mut dyn Judge>,
+    judge: Option<&mut dyn Judge>,
     config: Option<&JudgeConfig>,
     iterations: usize,
     judge_mode: BenchmarkJudgeMode,
 ) -> Result<BenchmarkReport, String> {
+    benchmark_detailed(suite, judge, config, iterations, judge_mode).map(|(report, _)| report)
+}
+
+pub fn benchmark_detailed(
+    suite: &Suite,
+    mut judge: Option<&mut dyn Judge>,
+    config: Option<&JudgeConfig>,
+    iterations: usize,
+    judge_mode: BenchmarkJudgeMode,
+) -> Result<(BenchmarkReport, BenchmarkStatistics), String> {
     if iterations == 0 {
         return Err("benchmark iterations must be greater than zero".into());
     }
@@ -746,27 +780,68 @@ pub fn benchmark(
         judge_calls: 0,
     };
     let mut judge_tier = deterministic.clone();
-    for _ in 0..iterations {
-        benchmark_tier(
-            &evaluate(&deterministic_suite, None, None),
-            &mut deterministic,
-        );
+    let mut deterministic_attempts = Vec::new();
+    let mut judge_attempts = Vec::new();
+    for iteration in 0..iterations {
+        let deterministic_report = evaluate(&deterministic_suite, None, None);
+        benchmark_tier(&deterministic_report, &mut deterministic);
+        for case in &deterministic_report.cases {
+            deterministic_attempts.push(stats::Attempt {
+                task_id: case.id.clone(),
+                attempt_id: Some(format!("iteration-{iteration}")),
+                result: stats::BinaryOutcome::from_status(&case.status),
+                weight: None,
+            });
+        }
         let report = match judge.as_mut() {
             Some(judge) => evaluate(&judge_suite, Some(&mut **judge), config),
             None => evaluate(&judge_suite, None, config),
         };
         benchmark_tier(&report, &mut judge_tier);
+        for case in &report.cases {
+            judge_attempts.push(stats::Attempt {
+                task_id: case.id.clone(),
+                attempt_id: Some(format!("iteration-{iteration}")),
+                result: stats::BinaryOutcome::from_status(&case.status),
+                weight: None,
+            });
+        }
     }
     let scope = match judge_mode {
         BenchmarkJudgeMode::LocalFixture => "local fixture; not a production benchmark",
         BenchmarkJudgeMode::HostedHttp => "user-supplied HTTP endpoint; not a production benchmark",
     };
-    Ok(BenchmarkReport {
-        scope: scope.into(),
-        judge_mode,
-        deterministic,
-        judge: judge_tier,
-    })
+    let statistics = BenchmarkStatistics {
+        deterministic: benchmark_consistency(deterministic_attempts, iterations)?,
+        judge: benchmark_consistency(judge_attempts, iterations)?,
+    };
+    Ok((
+        BenchmarkReport {
+            scope: scope.into(),
+            judge_mode,
+            deterministic,
+            judge: judge_tier,
+        },
+        statistics,
+    ))
+}
+
+fn benchmark_consistency(
+    attempts: Vec<stats::Attempt>,
+    k: usize,
+) -> Result<stats::ConsistencyReport, String> {
+    if attempts.is_empty() {
+        return stats::consistency(&stats::ConsistencyInput {
+            attempts: vec![stats::Attempt {
+                task_id: "no-cases-in-tier".into(),
+                attempt_id: None,
+                result: stats::BinaryOutcome::Invalid,
+                weight: None,
+            }],
+            k,
+        });
+    }
+    stats::consistency(&stats::ConsistencyInput { attempts, k })
 }
 
 pub fn classify_changes(paths: &[String]) -> Vec<Change> {

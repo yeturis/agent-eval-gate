@@ -20,13 +20,37 @@ fn config() -> JudgeConfig {
         minimum_agreement: 0.8,
         minimum_confidence: 0.9,
         maximum_calls: 2,
+        minimum_kappa: None,
         calibration: JudgeCalibration {
             model: "judge-v1".into(),
             rubric_version: "shipping-v1".into(),
             samples: 3,
             agreement: 0.9,
+            kappa: None,
         },
     }
+}
+
+#[test]
+fn optional_runtime_kappa_gate_blocks_missing_or_low_evidence() {
+    let mut config = config();
+    config.minimum_kappa = Some(0.7);
+    let mut judge = JudgeStub {
+        calls: 0,
+        result: Status::Pass,
+        confidence: 1.0,
+    };
+    assert_eq!(
+        evaluate(&semantic(), Some(&mut judge), Some(&config)).status,
+        Status::NeedsReview
+    );
+    assert_eq!(judge.calls, 0);
+    config.calibration.kappa = Some(0.8);
+    assert_eq!(
+        evaluate(&semantic(), Some(&mut judge), Some(&config)).status,
+        Status::Pass
+    );
+    assert_eq!(judge.calls, 1);
 }
 
 struct JudgeStub {
@@ -336,9 +360,32 @@ fn cli_benchmark_uses_the_checked_in_offline_fixture() {
         .output()
         .unwrap();
     assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(value["statistics"]["deterministic"]["tasks"].is_array());
+    assert_eq!(value["statistics"]["deterministic"]["k"], 2);
     let report: BenchmarkReport = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report.judge_mode, BenchmarkJudgeMode::LocalFixture);
     assert!(report.scope.contains("not a production benchmark"));
     assert_eq!(report.deterministic.judge_calls, 0);
     assert_eq!(report.judge.judge_calls, 2);
+}
+
+#[test]
+fn cli_statistical_commands_use_only_checked_in_local_fixtures() {
+    let exe = env!("CARGO_BIN_EXE_agent-eval-gate");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (command, fixture) in [
+        ("compare", "compare.json"),
+        ("consistency", "consistency.json"),
+        ("mix", "mix.json"),
+    ] {
+        let output = std::process::Command::new(exe)
+            .current_dir(root)
+            .arg(command)
+            .arg(root.join("fixtures").join(fixture))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{command}");
+        let _: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    }
 }

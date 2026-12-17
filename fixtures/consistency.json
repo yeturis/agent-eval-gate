@@ -1,0 +1,13 @@
+{
+  "k": 3,
+  "attempts": [
+    {"task_id": "lookup", "attempt_id": "1", "outcome": "pass"},
+    {"task_id": "lookup", "attempt_id": "2", "outcome": "pass"},
+    {"task_id": "lookup", "attempt_id": "3", "outcome": "pass"},
+    {"task_id": "write", "attempt_id": "1", "outcome": "pass", "weight": 2.0},
+    {"task_id": "write", "attempt_id": "2", "outcome": "fail", "weight": 2.0},
+    {"task_id": "write", "attempt_id": "3", "outcome": "pass", "weight": 2.0},
+    {"task_id": "review", "attempt_id": "1", "outcome": "pass"},
+    {"task_id": "review", "attempt_id": "2", "outcome": "needs_review"}
+  ]
+}
