@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub mod judge;
 
 pub type Fields = BTreeMap<String, Value>;
 
@@ -117,6 +118,46 @@ pub struct JudgeCalibration {
     pub rubric_version: String,
     pub samples: usize,
     pub agreement: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalibrationCase {
+    pub id: String,
+    pub rubric: String,
+    pub trace: Trace,
+    pub expected: Status,
+}
+
+pub fn calibrate(
+    judge: &mut dyn Judge,
+    model: &str,
+    rubric_version: &str,
+    cases: &[CalibrationCase],
+) -> Result<JudgeCalibration, String> {
+    if cases.is_empty()
+        || cases
+            .iter()
+            .any(|case| case.expected == Status::NeedsReview)
+    {
+        return Err("calibration requires labeled pass/fail cases".into());
+    }
+    let mut matches = 0;
+    for case in cases {
+        let result = judge.evaluate(&case.id, &case.rubric, &case.trace)?;
+        if !result.confidence.is_finite() || !(0.0..=1.0).contains(&result.confidence) {
+            return Err(format!("invalid judge confidence for {}", case.id));
+        }
+        if result.status == case.expected {
+            matches += 1;
+        }
+    }
+    Ok(JudgeCalibration {
+        model: model.into(),
+        rubric_version: rubric_version.into(),
+        samples: cases.len(),
+        agreement: matches as f64 / cases.len() as f64,
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

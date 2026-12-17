@@ -41,10 +41,17 @@ Field names can be dotted (`shipping.fee`). The suite's `changes` array is optio
 
 ## Semantic judges
 
-Use the Rust `Judge` trait if you need a semantic evaluator. The CLI itself does not connect to a model; an unconfigured semantic assertion returns `needs_review`. You can inspect judge config from the CLI with `--judge-config <config.json>`, but without a judge adapter the result remains `needs_review`.
+Use the Rust `Judge` trait if you need a semantic evaluator. The CLI also includes `HttpJudge`: it uses `curl` to call an HTTP(S) endpoint, accepts direct `{"status":"pass","confidence":0.95}` responses or OpenAI-compatible `choices[0].message.content`, and sends the model, rubric version, case ID, and trace. An unconfigured semantic assertion returns `needs_review`.
+
+```sh
+cargo run --locked -- fixtures/semantic.json --judge-config judge.json --judge-url https://your-judge.example/v1/chat/completions --judge-token-env JUDGE_TOKEN
+cargo run --locked -- calibrate calibration-cases.json --judge-url https://your-judge.example/v1/chat/completions --model your-model --rubric-version shipping-v1 --judge-token-env JUDGE_TOKEN
+```
+
+The optional token is read from an environment variable and is not placed in process arguments. The host chooses the endpoint and is responsible for data disclosure. `calibrate` reports agreement on explicitly labeled pass/fail cases; it does not claim a model is calibrated without evidence. The live integration test starts a local HTTP endpoint and exercises real `curl` requests, including the OpenAI-compatible response shape; it does not call a hosted model.
 
 Judge configuration requires a model ID, rubric version, a matching calibration record, a minimum sample count and agreement score, a minimum per-verdict confidence, and a suite-wide call budget. Calibration is caller-supplied; the SDK does not claim a model is calibrated by default or measure agreement for you. It rejects mismatched model/rubric, insufficient samples or agreement, low or invalid confidence, and exhausted budgets. Judge failures are explicit; judge-reported failure is not proof of root cause. The caller supplies a trusted judge adapter and owns any model costs or data disclosure.
 
-For a fail-closed CI policy, treat exit `2` as blocking until a human reviews the case. The example semantic fixture demonstrates this without an adapter. The gate's evidence assertion only checks a field against supplied evidence; it does not prove the evidence itself was collected from an authoritative or fresh source. Use [Agent Audit](https://github.com/yeturis/agent-audit) for that boundary, [Business Policy Lookup](https://github.com/yeturis/business-policy-lookup) for policy selection, or the companion Verified Workflow Replay kit for guarded replay.
+For a fail-closed CI policy, treat exit `2` as blocking until a human reviews the case. The example semantic fixture demonstrates this without an adapter. The gate's evidence assertion only checks a field against supplied evidence; it does not prove the evidence itself was collected from an authoritative or fresh source. Use [Agent Audit](https://github.com/yeturis/agent-audit) for that boundary, [Agent Policy Lookup](https://github.com/yeturis/agent-policy-lookup) for policy selection, or [Agent Workflow Replay](https://github.com/yeturis/agent-workflow-replay) for guarded replay.
 
 [MIT license](LICENSE).
