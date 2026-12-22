@@ -1,5 +1,7 @@
 # Agent Eval Gate
 
+Part of [Agent Kit](https://github.com/yeturis/agent-kit), a model-agnostic catalog of independent agent plugins and SDKs.
+
 An agent suddenly calls `delete_order` instead of `get_order`. Its final answer still sounds correct. Agent Eval Gate checks the recorded trajectory, verifies data claims against supplied evidence, and tells you which change categories are candidates for investigation. It never calls an LLM for those deterministic checks.
 
 This Rust CLI and SDK is an evaluation layer, not an agent runtime or a general policy engine. It works from traces you already capture. The example has no network calls or credentials.
