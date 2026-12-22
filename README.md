@@ -6,6 +6,14 @@ An agent suddenly calls `delete_order` instead of `get_order`. Its final answer 
 
 This Rust CLI and SDK is an evaluation layer, not an agent runtime or a general policy engine. It works from traces you already capture. The example has no network calls or credentials.
 
+## Choose it when
+
+- CI needs deterministic checks for tool order, exact arguments, forbidden tools, or output fields backed by supplied evidence.
+- A semantic rubric needs a calibrated judge or an explicit review result, not an automatic pass.
+- A failure needs candidate fault categories and a repeatable comparison. The tool reports candidates, not proven causes; it does not capture traces for you.
+
+Start with `cargo run --locked -- fixtures/passing.json` for a no-model, no-credential evaluation. Use [Agent Golden Eval](https://github.com/yeturis/agent-golden-eval) when you also need rolling cases from live agent traces.
+
 ```text
 agent trace + assertions -> deterministic checks -> pass / fail
                          -> semantic assertions -> calibrated judge or needs review
